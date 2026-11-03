@@ -1,6 +1,7 @@
 [project]
 name = "rst-forecast"
-version = "0.1.0"
+# Product version is 1.0.0-uat.1. Packaging uses the PEP 440 spelling.
+version = "1.0.0rc1"
 description = "Python forecasting service for the Right Sizing Tool"
 readme = "README.md"
 authors = [

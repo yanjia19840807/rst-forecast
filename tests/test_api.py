@@ -12,7 +12,7 @@ def test_health() -> None:
     assert response.json() == {
         "status": "UP",
         "service": "rst-forecast",
-        "version": "0.1.0",
+        "version": "1.0.0-uat.1",
     }
     assert response.headers["X-Request-ID"] == "test-request"
 

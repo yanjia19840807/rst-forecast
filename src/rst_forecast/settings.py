@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "RST Forecast"
-    app_version: str = "0.1.0"
+    app_version: str = "1.0.0-uat.1"
     log_level: str = "INFO"
     model_version: str = "sarimax-1.0"
     max_model_iterations: int = 100
