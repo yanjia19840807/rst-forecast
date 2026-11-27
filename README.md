@@ -20,7 +20,7 @@ The service listens on `http://localhost:8000`.
 
 - Health: `GET /health`
 - OpenAPI UI: `GET /docs`
-- Monthly forecast: `POST /api/v1/forecasts/monthly` — SARIMAX `(1,1,1)×(1,1,1,12)`
+- Monthly forecast: `POST /api/v1/forecasts/monthly` — SARIMAX `(0,1,1)×(0,1,1,12)`
 - Daily forecast: `POST /api/v1/forecasts/daily` — SARIMAX `(1,1,1)×(1,1,1,7)`
 
 ### Authentication

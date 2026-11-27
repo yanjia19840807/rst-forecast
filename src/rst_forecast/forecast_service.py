@@ -24,8 +24,10 @@ from rst_forecast.settings import Settings
 
 LOGGER = logging.getLogger(__name__)
 
-MONTHLY_ORDER = (1, 1, 1)
-MONTHLY_SEASONAL_ORDER = (1, 1, 1, 12)
+# Airline model: two MA terms. Three years of monthly volume cannot support
+# a full (1,1,1)x(1,1,1,12) plus calendar regressors.
+MONTHLY_ORDER = (0, 1, 1)
+MONTHLY_SEASONAL_ORDER = (0, 1, 1, 12)
 DAILY_ORDER = (1, 1, 1)
 DAILY_SEASONAL_ORDER = (1, 1, 1, 7)
 
@@ -60,24 +62,6 @@ def _month_end_index(periods: list[pd.Period]) -> pd.DatetimeIndex:
     )
 
 
-def _monthly_exogenous(
-    rows: Sequence[MonthlyActual | MonthlyFuture],
-    index: pd.DatetimeIndex,
-) -> pd.DataFrame:
-    months = index.month.to_numpy(dtype=float)
-    return pd.DataFrame(
-        {
-            "workdays": [row.work_days for row in rows],
-            "weekenddays": [row.weekend_days for row in rows],
-            "commercial": [row.commercial_ratio for row in rows],
-            "month_sin": np.sin(2 * np.pi * months / 12),
-            "month_cos": np.cos(2 * np.pi * months / 12),
-        },
-        index=index,
-        dtype=float,
-    )
-
-
 def forecast_monthly(
     request: MonthlyForecastRequest,
     settings: Settings,
@@ -95,7 +79,6 @@ def forecast_monthly(
         raise ForecastInputError("future must start in the month after history")
 
     history_index = _month_end_index(history_periods)
-    future_index = _month_end_index(future_periods)
     target = pd.Series(
         [row.actual_volume for row in history],
         index=history_index,
@@ -105,20 +88,16 @@ def forecast_monthly(
 
     model = sm.tsa.SARIMAX(
         target,
-        exog=_monthly_exogenous(history, history_index),
         order=MONTHLY_ORDER,
         seasonal_order=MONTHLY_SEASONAL_ORDER,
-        enforce_stationarity=False,
-        enforce_invertibility=False,
+        enforce_stationarity=True,
+        enforce_invertibility=True,
     )
     result = model.fit(disp=False, maxiter=settings.max_model_iterations)
     if not result.mle_retvals.get("converged", False):
         LOGGER.warning("SARIMAX monthly optimization did not converge")
 
-    prediction = result.get_forecast(
-        steps=len(future),
-        exog=_monthly_exogenous(future, future_index),
-    )
+    prediction = result.get_forecast(steps=len(future))
     confidence_interval = prediction.conf_int(alpha=1 - request.confidence_level)
     mean = prediction.predicted_mean.to_numpy(dtype=float)
     lower = confidence_interval.iloc[:, 0].to_numpy(dtype=float)

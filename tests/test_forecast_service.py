@@ -55,6 +55,8 @@ def test_forecast_monthly_returns_requested_horizon() -> None:
 
     assert len(response.forecasts) == 3
     assert response.model.name == "SARIMAX"
+    assert response.model.order == (0, 1, 1)
+    assert response.model.seasonal_order == (0, 1, 1, 12)
     assert response.model.observation_count == 48
     assert all(isfinite(point.forecast) for point in response.forecasts)
     assert all(point.lower <= point.upper for point in response.forecasts)
