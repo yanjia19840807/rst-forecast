@@ -1,0 +1,29 @@
+name: Sync to Gitee
+
+on:
+  push:
+  delete:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mirror branches and tags to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          src="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          dst="https://oauth2:${GITEE_TOKEN}@gitee.com/yanjia_0807/${GITHUB_REPOSITORY#*/}.git"
+          git clone --bare "$src" repo
+          cd repo
+          if git show-ref --tags --quiet; then
+            git push --prune "$dst" "+refs/heads/*:refs/heads/*" "+refs/tags/*:refs/tags/*"
+          else
+            git push --prune "$dst" "+refs/heads/*:refs/heads/*"
+          fi
