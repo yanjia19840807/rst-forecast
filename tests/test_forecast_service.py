@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from math import isfinite, sin
 
 import pandas as pd
@@ -136,6 +136,79 @@ def test_forecast_daily_returns_requested_horizon() -> None:
     assert response.model.seasonal_order == (1, 1, 1, 7)
     assert response.model.observation_count == 31
     assert all(isfinite(point.forecast) for point in response.forecasts)
+
+
+def _monthly_history(count: int) -> MonthlyForecastRequest:
+    periods = list(pd.period_range("2024-01", periods=count, freq="M"))
+    future = list(pd.period_range(periods[-1] + 1, periods=3, freq="M"))
+    return MonthlyForecastRequest(
+        history=[
+            MonthlyActual(
+                date_month=_month_end(period),
+                actual_volume=100,
+                work_days=22,
+                weekend_days=8,
+            )
+            for period in periods
+        ],
+        future=[
+            MonthlyFuture(
+                date_month=_month_end(period),
+                work_days=22,
+                weekend_days=8,
+            )
+            for period in future
+        ],
+    )
+
+
+def _daily_history(count: int) -> DailyForecastRequest:
+    start = date(2026, 1, 1)
+    history = [start + timedelta(days=index) for index in range(count)]
+    future = [history[-1] + timedelta(days=index) for index in range(1, 4)]
+    return DailyForecastRequest(
+        history=[
+            DailyActual(
+                date=day,
+                actual_volume=100,
+                is_working_day=day.weekday() < 5,
+                is_holiday=False,
+            )
+            for day in history
+        ],
+        future=[
+            DailyFuture(
+                date=day,
+                is_working_day=day.weekday() < 5,
+                is_holiday=False,
+            )
+            for day in future
+        ],
+    )
+
+
+def test_forecast_monthly_rejects_unfittable_length() -> None:
+    with pytest.raises(ForecastInputError, match="14 months of history cannot be fitted"):
+        forecast_monthly(_monthly_history(14), Settings(max_model_iterations=5))
+
+
+def test_forecast_monthly_still_fits_neighboring_lengths() -> None:
+    response = forecast_monthly(_monthly_history(13), Settings(max_model_iterations=5))
+
+    assert response.model.observation_count == 13
+    assert len(response.forecasts) == 3
+
+
+def test_forecast_daily_rejects_unfittable_length() -> None:
+    with pytest.raises(ForecastInputError, match="9 days of history cannot be fitted"):
+        forecast_daily(_daily_history(9), Settings(max_model_iterations=5))
+
+
+def test_forecast_daily_still_fits_neighboring_lengths() -> None:
+    response = forecast_daily(_daily_history(8), Settings(max_model_iterations=5))
+
+    assert response.model.observation_count == 8
+    assert len(response.forecasts) == 3
 
 
 def test_forecast_daily_allows_history_gaps() -> None:

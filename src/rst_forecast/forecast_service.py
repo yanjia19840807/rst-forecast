@@ -2,6 +2,7 @@ import logging
 from collections.abc import Sequence
 from datetime import date, timedelta
 from time import perf_counter
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -34,6 +35,27 @@ DAILY_SEASONAL_ORDER = (1, 1, 1, 7)
 
 class ForecastInputError(ValueError):
     """Raised when forecast input is inconsistent."""
+
+
+def _fit_model(model: Any, settings: Settings, grain: str, observations: int) -> Any:
+    """Fit SARIMAX. A model exception becomes an input error instead of HTTP 500."""
+    try:
+        return model.fit(disp=False, maxiter=settings.max_model_iterations)
+    except Exception as exc:
+        LOGGER.warning(
+            "SARIMAX %s fit failed observations=%s error=%s",
+            grain,
+            observations,
+            exc,
+        )
+        if grain == "monthly":
+            unit = "month" if observations == 1 else "months"
+        else:
+            unit = "day" if observations == 1 else "days"
+        raise ForecastInputError(
+            f"{observations} {unit} of history cannot be fitted. "
+            "Change the history length and run the forecast again."
+        ) from exc
 
 
 def _periods(rows: Sequence[MonthlyActual | MonthlyFuture]) -> list[pd.Period]:
@@ -93,7 +115,7 @@ def forecast_monthly(
         enforce_stationarity=True,
         enforce_invertibility=True,
     )
-    result = model.fit(disp=False, maxiter=settings.max_model_iterations)
+    result = _fit_model(model, settings, "monthly", len(history))
     if not result.mle_retvals.get("converged", False):
         LOGGER.warning("SARIMAX monthly optimization did not converge")
 
@@ -192,7 +214,7 @@ def forecast_daily(
         enforce_stationarity=False,
         enforce_invertibility=False,
     )
-    result = model.fit(disp=False, maxiter=settings.max_model_iterations)
+    result = _fit_model(model, settings, "daily", len(history))
     if not result.mle_retvals.get("converged", False):
         LOGGER.warning("SARIMAX daily optimization did not converge")
 
