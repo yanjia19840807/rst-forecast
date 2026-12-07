@@ -25,10 +25,11 @@ from rst_forecast.settings import Settings
 
 LOGGER = logging.getLogger(__name__)
 
-# Airline model: two MA terms. Three years of monthly volume cannot support
-# a full (1,1,1)x(1,1,1,12) plus calendar regressors.
-MONTHLY_ORDER = (0, 1, 1)
-MONTHLY_SEASONAL_ORDER = (0, 1, 1, 12)
+# Excel VolMonth SARIMAX: (1,1,1)x(1,1,1,12) plus calendar regressors.
+# fit(disp=False) uses statsmodels' default of 50 iterations.
+MONTHLY_ORDER = (1, 1, 1)
+MONTHLY_SEASONAL_ORDER = (1, 1, 1, 12)
+MONTHLY_MAX_ITERATIONS = 50
 DAILY_ORDER = (1, 1, 1)
 DAILY_SEASONAL_ORDER = (1, 1, 1, 7)
 
@@ -37,10 +38,15 @@ class ForecastInputError(ValueError):
     """Raised when forecast input is inconsistent."""
 
 
-def _fit_model(model: Any, settings: Settings, grain: str, observations: int) -> Any:
+def _fit_model(
+    model: Any,
+    maxiter: int,
+    grain: str,
+    observations: int,
+) -> Any:
     """Fit SARIMAX. A model exception becomes an input error instead of HTTP 500."""
     try:
-        return model.fit(disp=False, maxiter=settings.max_model_iterations)
+        return model.fit(disp=False, maxiter=maxiter)
     except Exception as exc:
         LOGGER.warning(
             "SARIMAX %s fit failed observations=%s error=%s",
@@ -79,8 +85,24 @@ def _month_end(period: pd.Period) -> date:
 
 
 def _month_end_index(periods: list[pd.Period]) -> pd.DatetimeIndex:
-    return pd.DatetimeIndex(
-        [period.to_timestamp(how="end").normalize() for period in periods]
+    return pd.DatetimeIndex([period.to_timestamp(how="end").normalize() for period in periods])
+
+
+def _monthly_exogenous(
+    rows: Sequence[MonthlyActual | MonthlyFuture],
+    index: pd.DatetimeIndex,
+) -> pd.DataFrame:
+    month = index.month.to_numpy(dtype=float)
+    return pd.DataFrame(
+        {
+            "workdays": [float(row.work_days) for row in rows],
+            "weekenddays": [float(row.weekend_days) for row in rows],
+            "commercial": [float(row.commercial_ratio) for row in rows],
+            "m_sin": np.sin(2 * np.pi * month / 12.0),
+            "m_cos": np.cos(2 * np.pi * month / 12.0),
+        },
+        index=index,
+        dtype=float,
     )
 
 
@@ -108,18 +130,23 @@ def forecast_monthly(
         name="actual_volume",
     )
 
+    future_index = _month_end_index(future_periods)
     model = sm.tsa.SARIMAX(
         target,
+        exog=_monthly_exogenous(history, history_index),
         order=MONTHLY_ORDER,
         seasonal_order=MONTHLY_SEASONAL_ORDER,
-        enforce_stationarity=True,
-        enforce_invertibility=True,
+        enforce_stationarity=False,
+        enforce_invertibility=False,
     )
-    result = _fit_model(model, settings, "monthly", len(history))
+    result = _fit_model(model, MONTHLY_MAX_ITERATIONS, "monthly", len(history))
     if not result.mle_retvals.get("converged", False):
         LOGGER.warning("SARIMAX monthly optimization did not converge")
 
-    prediction = result.get_forecast(steps=len(future))
+    prediction = result.get_forecast(
+        steps=len(future),
+        exog=_monthly_exogenous(future, future_index),
+    )
     confidence_interval = prediction.conf_int(alpha=1 - request.confidence_level)
     mean = prediction.predicted_mean.to_numpy(dtype=float)
     lower = confidence_interval.iloc[:, 0].to_numpy(dtype=float)
@@ -157,9 +184,7 @@ def _validate_unique_dates(name: str, dates: list[date]) -> None:
 def _validate_contiguous_dates(name: str, dates: list[date]) -> None:
     _validate_unique_dates(name, dates)
     ordered = sorted(dates)
-    expected = [
-        ordered[0] + timedelta(days=offset) for offset in range(len(ordered))
-    ]
+    expected = [ordered[0] + timedelta(days=offset) for offset in range(len(ordered))]
     if ordered != expected:
         raise ForecastInputError(f"{name} must contain contiguous calendar days")
 
@@ -173,7 +198,7 @@ def _daily_exogenous(
         {
             "is_working_day": [1.0 if row.is_working_day else 0.0 for row in rows],
             "is_holiday": [1.0 if row.is_holiday else 0.0 for row in rows],
-            "commercial": [row.commercial_ratio for row in rows],
+            "daily_adjustment": [row.daily_adjustment_ratio for row in rows],
             "dow_sin": np.sin(2 * np.pi * day_of_week / 7),
             "dow_cos": np.cos(2 * np.pi * day_of_week / 7),
         },
@@ -214,7 +239,7 @@ def forecast_daily(
         enforce_stationarity=False,
         enforce_invertibility=False,
     )
-    result = _fit_model(model, settings, "daily", len(history))
+    result = _fit_model(model, settings.max_model_iterations, "daily", len(history))
     if not result.mle_retvals.get("converged", False):
         LOGGER.warning("SARIMAX daily optimization did not converge")
 

@@ -8,7 +8,7 @@ class Settings(BaseSettings):
     app_name: str = "RST Forecast"
     app_version: str = "1.0.0-uat.1"
     log_level: str = "INFO"
-    model_version: str = "sarimax-1.0"
+    model_version: str = "sarimax-1.2"
     max_model_iterations: int = 100
     # Shared name with rst-api. When non-empty, require matching X-API-Key except on /health.
     api_key: str = Field(default="", validation_alias="FORECAST_API_KEY")

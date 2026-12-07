@@ -55,8 +55,8 @@ def test_forecast_monthly_returns_requested_horizon() -> None:
 
     assert len(response.forecasts) == 3
     assert response.model.name == "SARIMAX"
-    assert response.model.order == (0, 1, 1)
-    assert response.model.seasonal_order == (0, 1, 1, 12)
+    assert response.model.order == (1, 1, 1)
+    assert response.model.seasonal_order == (1, 1, 1, 12)
     assert response.model.observation_count == 48
     assert all(isfinite(point.forecast) for point in response.forecasts)
     assert all(point.lower <= point.upper for point in response.forecasts)
@@ -113,7 +113,7 @@ def _daily_request() -> DailyForecastRequest:
                 actual_volume=80 + index * 0.4 + 10 * sin(index * 2 * 3.14159 / 7),
                 is_working_day=day.dayofweek < 5,
                 is_holiday=False,
-                commercial_ratio=0.05,
+                daily_adjustment_ratio=0.05,
             )
             for index, day in enumerate(history_dates)
         ],
@@ -122,7 +122,7 @@ def _daily_request() -> DailyForecastRequest:
                 date=day.date(),
                 is_working_day=day.dayofweek < 5,
                 is_holiday=False,
-                commercial_ratio=0.05,
+                daily_adjustment_ratio=0.05,
             )
             for day in future_dates
         ],

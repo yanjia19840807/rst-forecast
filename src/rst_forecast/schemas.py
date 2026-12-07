@@ -31,14 +31,14 @@ class DailyActual(BaseModel):
     actual_volume: float = Field(ge=0)
     is_working_day: bool
     is_holiday: bool = False
-    commercial_ratio: float = Field(default=0, ge=-1, le=10)
+    daily_adjustment_ratio: float = Field(default=0, ge=-1, le=10)
 
 
 class DailyFuture(BaseModel):
     date: date
     is_working_day: bool
     is_holiday: bool = False
-    commercial_ratio: float = Field(default=0, ge=-1, le=10)
+    daily_adjustment_ratio: float = Field(default=0, ge=-1, le=10)
 
 
 class DailyForecastRequest(BaseModel):

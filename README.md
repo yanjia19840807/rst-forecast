@@ -20,7 +20,7 @@ The service listens on `http://localhost:8000`.
 
 - Health: `GET /health`
 - OpenAPI UI: `GET /docs`
-- Monthly forecast: `POST /api/v1/forecasts/monthly` — SARIMAX `(0,1,1)×(0,1,1,12)`
+- Monthly forecast: `POST /api/v1/forecasts/monthly` — SARIMAX `(1,1,1)×(1,1,1,12)`
 - Daily forecast: `POST /api/v1/forecasts/daily` — SARIMAX `(1,1,1)×(1,1,1,7)`
 
 ### Authentication
@@ -32,7 +32,8 @@ on each call. Leave the key blank for local development.
 Monthly history: months with Actual (gaps allowed). Future: contiguous months
 after the last history month. Daily history: days with Actual (gaps allowed).
 Future: contiguous calendar days after the last history date; caller supplies
-working-day / holiday / commercial features.
+working-day, holiday, and daily adjustment features. Monthly future supplies
+work days, weekend days, and commercial ratio.
 
 ## Quality checks
 
