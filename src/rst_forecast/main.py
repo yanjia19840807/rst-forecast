@@ -1,4 +1,5 @@
 import logging
+import traceback
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -119,6 +120,26 @@ def create_app() -> FastAPI:
                 "instance": str(request.url.path),
             },
         )
+
+    if settings.expose_errors:
+
+        @app.exception_handler(Exception)
+        async def unhandled_error(request: Request, exception: Exception) -> JSONResponse:
+            LOGGER.exception("Unhandled forecast error path=%s", request.url.path)
+            trace = "".join(
+                traceback.format_exception(type(exception), exception, exception.__traceback__)
+            )
+            return JSONResponse(
+                status_code=500,
+                content={
+                    "type": "forecast-internal-error",
+                    "title": "Forecast failed",
+                    "status": 500,
+                    "detail": f"{type(exception).__name__}: {exception}",
+                    "trace": trace,
+                    "instance": str(request.url.path),
+                },
+            )
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_error(

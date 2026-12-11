@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     max_model_iterations: int = 100
     # Shared name with rst-api. When non-empty, require matching X-API-Key except on /health.
     api_key: str = Field(default="", validation_alias="FORECAST_API_KEY")
+    # Dev and UAT only. Unhandled errors then include the traceback in the JSON body.
+    expose_errors: bool = False
 
     model_config = SettingsConfigDict(
         env_file=".env",
