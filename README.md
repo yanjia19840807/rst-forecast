@@ -29,9 +29,10 @@ When `FORECAST_API_KEY` is set, all routes except `GET /health` require header
 `X-API-Key` with the same value. `rst-api` reads the same variable and sends it
 on each call. Leave the key blank for local development.
 
-Set `RST_FORECAST_EXPOSE_ERRORS=true` on dev and UAT only. An unhandled error
-then returns HTTP 500 JSON with `detail` and `trace`. Pre and prod leave it
-unset, and the response stays `Internal Server Error` with no traceback.
+Tracebacks are not controlled here. When rst-api has `app.errors.expose-stacktrace`
+enabled, it sends `X-Rst-Expose-Errors: true` and an unhandled error returns HTTP 500
+JSON with `detail` and `trace`. Without that header the response stays
+`Internal Server Error` with no traceback.
 
 Monthly history: months with Actual (gaps allowed). Future: contiguous months
 after the last history month. Daily history: days with Actual (gaps allowed).

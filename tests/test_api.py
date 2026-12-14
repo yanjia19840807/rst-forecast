@@ -54,9 +54,10 @@ def _explode(_request: object, _settings: object) -> None:
     raise RuntimeError("secret-bug")
 
 
-def test_unhandled_error_omits_traceback_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unhandled_error_omits_traceback_without_the_api_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("FORECAST_API_KEY", "")
-    monkeypatch.delenv("RST_FORECAST_EXPOSE_ERRORS", raising=False)
     get_settings.cache_clear()
     monkeypatch.setattr("rst_forecast.main.forecast_monthly", _explode)
     with TestClient(create_app(), raise_server_exceptions=False) as local:
@@ -68,13 +69,18 @@ def test_unhandled_error_omits_traceback_by_default(monkeypatch: pytest.MonkeyPa
     get_settings.cache_clear()
 
 
-def test_unhandled_error_includes_traceback_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unhandled_error_includes_traceback_when_the_api_asks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("FORECAST_API_KEY", "")
-    monkeypatch.setenv("RST_FORECAST_EXPOSE_ERRORS", "true")
     get_settings.cache_clear()
     monkeypatch.setattr("rst_forecast.main.forecast_monthly", _explode)
     with TestClient(create_app(), raise_server_exceptions=False) as local:
-        response = local.post("/api/v1/forecasts/monthly", json=_MONTHLY_BODY)
+        response = local.post(
+            "/api/v1/forecasts/monthly",
+            json=_MONTHLY_BODY,
+            headers={"X-Rst-Expose-Errors": "true"},
+        )
 
     assert response.status_code == 500
     payload = response.json()

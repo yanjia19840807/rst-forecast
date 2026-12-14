@@ -24,6 +24,8 @@ from rst_forecast.settings import get_settings
 
 LOGGER = logging.getLogger("rst_forecast.http")
 MAX_BODY_LOG_CHARS = 8_000
+# Sent by rst-api when app.errors.expose-stacktrace is on.
+EXPOSE_ERRORS_HEADER = "X-Rst-Expose-Errors"
 
 
 def _preview(raw: bytes | str | None) -> str:
@@ -121,25 +123,22 @@ def create_app() -> FastAPI:
             },
         )
 
-    if settings.expose_errors:
-
-        @app.exception_handler(Exception)
-        async def unhandled_error(request: Request, exception: Exception) -> JSONResponse:
-            LOGGER.exception("Unhandled forecast error path=%s", request.url.path)
-            trace = "".join(
+    @app.exception_handler(Exception)
+    async def unhandled_error(request: Request, exception: Exception) -> JSONResponse:
+        LOGGER.exception("Unhandled forecast error path=%s", request.url.path)
+        content: dict[str, object] = {
+            "type": "forecast-internal-error",
+            "title": "Forecast failed",
+            "status": 500,
+            "detail": "Internal Server Error",
+            "instance": str(request.url.path),
+        }
+        if request.headers.get(EXPOSE_ERRORS_HEADER, "").strip().lower() == "true":
+            content["detail"] = f"{type(exception).__name__}: {exception}"
+            content["trace"] = "".join(
                 traceback.format_exception(type(exception), exception, exception.__traceback__)
             )
-            return JSONResponse(
-                status_code=500,
-                content={
-                    "type": "forecast-internal-error",
-                    "title": "Forecast failed",
-                    "status": 500,
-                    "detail": f"{type(exception).__name__}: {exception}",
-                    "trace": trace,
-                    "instance": str(request.url.path),
-                },
-            )
+        return JSONResponse(status_code=500, content=content)
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_error(
