@@ -85,7 +85,33 @@ def _month_end(period: pd.Period) -> date:
 
 
 def _month_end_index(periods: list[pd.Period]) -> pd.DatetimeIndex:
-    return pd.DatetimeIndex([period.to_timestamp(how="end").normalize() for period in periods])
+    return pd.DatetimeIndex(
+        [period.to_timestamp(how="end").normalize() for period in periods]
+    )
+
+
+def _supported_index(index: pd.DatetimeIndex, freq: str) -> pd.Index:
+    """Index that statsmodels can forecast.
+
+    A date index is forecastable only when it has a frequency. pandas infers
+    one from three or more regular stamps, so one or two months — and any gap —
+    have none. ``get_forecast`` then raises
+    ``ValueError: No supported index is available``.
+    A regular grid keeps that frequency. An irregular grid uses a RangeIndex,
+    the supported fallback statsmodels already used internally.
+    """
+    if len(index) == 0:
+        return index
+    regular = pd.date_range(start=index[0], periods=len(index), freq=freq)
+    if len(regular) == len(index) and bool((regular == index).all()):
+        return regular
+    return pd.RangeIndex(len(index))
+
+
+def _align_frame(frame: pd.DataFrame, index: pd.Index) -> pd.DataFrame:
+    # equals() ignores frequency, so a month-end index with freq still matches
+    # the unstamped copy. Keep the frequency; statsmodels forecasts only then.
+    return frame.set_axis(index)
 
 
 def _monthly_exogenous(
@@ -122,7 +148,14 @@ def forecast_monthly(
     if future_periods[0] != history_periods[-1] + 1:
         raise ForecastInputError("future must start in the month after history")
 
-    history_index = _month_end_index(history_periods)
+    history_dates = _month_end_index(history_periods)
+    future_dates = _month_end_index(future_periods)
+    history_index = _supported_index(history_dates, "ME")
+    future_index = (
+        _supported_index(future_dates, "ME")
+        if isinstance(history_index, pd.DatetimeIndex)
+        else pd.RangeIndex(len(future_dates))
+    )
     target = pd.Series(
         [row.actual_volume for row in history],
         index=history_index,
@@ -130,10 +163,9 @@ def forecast_monthly(
         name="actual_volume",
     )
 
-    future_index = _month_end_index(future_periods)
     model = sm.tsa.SARIMAX(
         target,
-        exog=_monthly_exogenous(history, history_index),
+        exog=_align_frame(_monthly_exogenous(history, history_dates), history_index),
         order=MONTHLY_ORDER,
         seasonal_order=MONTHLY_SEASONAL_ORDER,
         enforce_stationarity=False,
@@ -145,7 +177,7 @@ def forecast_monthly(
 
     prediction = result.get_forecast(
         steps=len(future),
-        exog=_monthly_exogenous(future, future_index),
+        exog=_align_frame(_monthly_exogenous(future, future_dates), future_index),
     )
     confidence_interval = prediction.conf_int(alpha=1 - request.confidence_level)
     mean = prediction.predicted_mean.to_numpy(dtype=float)
@@ -222,8 +254,14 @@ def forecast_daily(
     if future_dates[0] != history_dates[-1] + timedelta(days=1):
         raise ForecastInputError("future must start on the day after the last history date")
 
-    history_index = pd.DatetimeIndex(pd.to_datetime(history_dates))
-    future_index = pd.DatetimeIndex(pd.to_datetime(future_dates))
+    history_dates_index = pd.DatetimeIndex(pd.to_datetime(history_dates))
+    future_dates_index = pd.DatetimeIndex(pd.to_datetime(future_dates))
+    history_index = _supported_index(history_dates_index, "D")
+    future_index = (
+        _supported_index(future_dates_index, "D")
+        if isinstance(history_index, pd.DatetimeIndex)
+        else pd.RangeIndex(len(future_dates_index))
+    )
     target = pd.Series(
         [row.actual_volume for row in history],
         index=history_index,
@@ -233,7 +271,7 @@ def forecast_daily(
 
     model = sm.tsa.SARIMAX(
         target,
-        exog=_daily_exogenous(history, history_index),
+        exog=_align_frame(_daily_exogenous(history, history_dates_index), history_index),
         order=DAILY_ORDER,
         seasonal_order=DAILY_SEASONAL_ORDER,
         enforce_stationarity=False,
@@ -245,7 +283,7 @@ def forecast_daily(
 
     prediction = result.get_forecast(
         steps=len(future),
-        exog=_daily_exogenous(future, future_index),
+        exog=_align_frame(_daily_exogenous(future, future_dates_index), future_index),
     )
     confidence_interval = prediction.conf_int(alpha=1 - request.confidence_level)
     mean = prediction.predicted_mean.to_numpy(dtype=float)

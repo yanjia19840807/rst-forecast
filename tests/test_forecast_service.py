@@ -4,8 +4,12 @@ from math import isfinite, sin
 import pandas as pd
 import pytest
 
+import statsmodels.api as sm
+
 from rst_forecast.forecast_service import (
     ForecastInputError,
+    _month_end_index,
+    _supported_index,
     forecast_daily,
     forecast_monthly,
 )
@@ -185,6 +189,37 @@ def _daily_history(count: int) -> DailyForecastRequest:
             for day in future
         ],
     )
+
+
+def test_two_month_history_keeps_a_forecastable_index() -> None:
+    """pandas cannot infer a month frequency from two stamps.
+
+    UAT statsmodels then raises ValueError: No supported index is available.
+    """
+    periods = list(pd.period_range("2026-11", periods=2, freq="M"))
+    index = _supported_index(_month_end_index(periods), "ME")
+
+    assert isinstance(index, pd.DatetimeIndex)
+    assert index.freq is not None
+    series = pd.Series([49000.0, 50500.0], index=index, dtype=float)
+    exog = pd.DataFrame({"workdays": [21.0, 23.0]}, index=index)
+    model = sm.tsa.SARIMAX(
+        series,
+        exog=exog,
+        order=(1, 1, 1),
+        seasonal_order=(1, 1, 1, 12),
+        enforce_stationarity=False,
+        enforce_invertibility=False,
+    )
+    assert model._index_generated is False
+
+
+def test_forecast_monthly_fits_two_months() -> None:
+    response = forecast_monthly(_monthly_history(2), Settings(max_model_iterations=5))
+
+    assert response.model.observation_count == 2
+    assert len(response.forecasts) == 3
+    assert all(isfinite(point.forecast) for point in response.forecasts)
 
 
 def test_forecast_monthly_rejects_unfittable_length() -> None:
