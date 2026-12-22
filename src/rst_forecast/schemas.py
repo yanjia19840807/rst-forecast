@@ -78,6 +78,8 @@ class MonthlyForecastResponse(BaseModel):
     model: ModelMetadata
     confidence_level: float
     duration_ms: int
+    reason: str = "SEASONAL_MODEL"
+    message: str = ""
 
 
 class DailyForecastResponse(BaseModel):
@@ -85,6 +87,8 @@ class DailyForecastResponse(BaseModel):
     model: ModelMetadata
     confidence_level: float
     duration_ms: int
+    reason: str = "SEASONAL_MODEL"
+    message: str = ""
 
 
 class HealthResponse(BaseModel):

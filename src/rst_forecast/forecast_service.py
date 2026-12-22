@@ -26,16 +26,195 @@ from rst_forecast.settings import Settings
 LOGGER = logging.getLogger(__name__)
 
 # Excel VolMonth SARIMAX: (1,1,1)x(1,1,1,12) plus calendar regressors.
-# fit(disp=False) uses statsmodels' default of 50 iterations.
+# statsmodels defaults to 50 iterations. Some 36-month UAT histories need
+# about 80 before the monthly fit converges; 50 can return a collapsed path.
 MONTHLY_ORDER = (1, 1, 1)
 MONTHLY_SEASONAL_ORDER = (1, 1, 1, 12)
-MONTHLY_MAX_ITERATIONS = 50
+MONTHLY_MAX_ITERATIONS = 200
+# Reject a first forecast month below this share of recent Actual median.
+MONTHLY_FORECAST_FLOOR_RATIO = 0.25
+MONTHLY_FORECAST_CEILING_RATIO = 3.0
+MONTHLY_SEASONAL_MIN = 24
 DAILY_ORDER = (1, 1, 1)
 DAILY_SEASONAL_ORDER = (1, 1, 1, 7)
+DAILY_SEASONAL_MIN = 28
+DAILY_WEEKDAY_MIN = 7
+MONTHLY_BASELINE_MIN = 12
+BASELINE_ORDER = (0, 0, 0)
+BASELINE_SEASONAL_ORDER = (0, 0, 0, 0)
 
 
 class ForecastInputError(ValueError):
     """Raised when forecast input is inconsistent."""
+
+
+def _clip_forecast(
+    mean: np.ndarray,
+    lower: np.ndarray,
+    upper: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    clipped_mean = np.maximum(mean, 0.0)
+    clipped_lower = np.maximum(lower, 0.0)
+    clipped_upper = np.maximum(upper, clipped_mean)
+    return clipped_mean, clipped_lower, clipped_upper
+
+
+def _recent_median(values: Sequence[float]) -> float:
+    return float(np.median(values)) if values else 0.0
+
+
+def _monthly_unusable(history: Sequence[MonthlyActual], mean: np.ndarray) -> bool:
+    if mean.size == 0 or not bool(np.isfinite(mean).all()):
+        return True
+    recent = [float(row.actual_volume) for row in history[-12:]]
+    median = _recent_median(recent)
+    peak = max(recent) if recent else 0.0
+    small_negative = max(1.0, 0.05 * median) if median > 0 else 1.0
+    if bool((mean < -small_negative).any()):
+        return True
+    if median > 0 and float(mean[0]) < MONTHLY_FORECAST_FLOOR_RATIO * median:
+        return True
+    if peak > 0 and bool((mean > MONTHLY_FORECAST_CEILING_RATIO * peak).any()):
+        return True
+    return False
+
+
+def _daily_unusable(
+    history: Sequence[DailyActual],
+    mean: np.ndarray,
+    lower: np.ndarray,
+    upper: np.ndarray,
+) -> bool:
+    if mean.size == 0 or not bool(np.isfinite(mean).all()):
+        return True
+    if not bool(np.isfinite(lower).all()) or not bool(np.isfinite(upper).all()):
+        return True
+    values = [float(row.actual_volume) for row in history]
+    median = _recent_median(values)
+    peak = max(values) if values else 0.0
+    small_negative = max(50.0, 0.10 * median) if median > 0 else 50.0
+    if bool((mean < -small_negative).any()):
+        return True
+    if peak > 0 and bool((mean > MONTHLY_FORECAST_CEILING_RATIO * peak).any()):
+        return True
+    width_limit = 100.0 * max(1.0, peak)
+    if bool(((upper - lower) > width_limit).any()):
+        return True
+    return False
+
+
+def _baseline_interval(history_values: Sequence[float], mean: float) -> tuple[float, float]:
+    spread = float(np.std(history_values)) if len(history_values) > 1 else 0.0
+    lower = max(0.0, mean - 1.96 * spread)
+    upper = max(mean, mean + 1.96 * spread)
+    return lower, upper
+
+
+def _monthly_baseline(
+    history: Sequence[MonthlyActual],
+    future: Sequence[MonthlyFuture],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    by_month = {row.date_month.month: float(row.actual_volume) for row in history}
+    last_actual = float(history[-1].actual_volume)
+    use_seasonal = len(history) >= MONTHLY_BASELINE_MIN
+    history_values = [float(row.actual_volume) for row in history]
+    means: list[float] = []
+    lowers: list[float] = []
+    uppers: list[float] = []
+    for row in future:
+        mean = by_month.get(row.date_month.month, last_actual) if use_seasonal else last_actual
+        lower, upper = _baseline_interval(history_values, mean)
+        means.append(mean)
+        lowers.append(lower)
+        uppers.append(upper)
+    return (
+        np.asarray(means, dtype=float),
+        np.asarray(lowers, dtype=float),
+        np.asarray(uppers, dtype=float),
+    )
+
+
+def _daily_baseline(
+    history: Sequence[DailyActual],
+    future: Sequence[DailyFuture],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    last_actual = float(history[-1].actual_volume)
+    by_weekday: dict[int, float] = {}
+    for row in history:
+        by_weekday[row.date.weekday()] = float(row.actual_volume)
+    use_weekday = len(history) >= DAILY_WEEKDAY_MIN
+    history_values = [float(row.actual_volume) for row in history]
+    means: list[float] = []
+    lowers: list[float] = []
+    uppers: list[float] = []
+    for row in future:
+        mean = by_weekday.get(row.date.weekday(), last_actual) if use_weekday else last_actual
+        lower, upper = _baseline_interval(history_values, mean)
+        means.append(mean)
+        lowers.append(lower)
+        uppers.append(upper)
+    return (
+        np.asarray(means, dtype=float),
+        np.asarray(lowers, dtype=float),
+        np.asarray(uppers, dtype=float),
+    )
+
+
+def _monthly_message(reason: str, history_count: int, last_actual: float, used_seasonal_naive: bool) -> str:
+    if reason == "SEASONAL_MODEL":
+        return f"Monthly forecast used SARIMAX with {history_count} months of Actual."
+    if reason == "SHORT_HISTORY":
+        if used_seasonal_naive:
+            action = (
+                f"Add at least {MONTHLY_SEASONAL_MIN - history_count} more months to reach "
+                f"{MONTHLY_SEASONAL_MIN}"
+            )
+            method = "repeated the same month last year"
+        else:
+            to_twelve = max(0, MONTHLY_BASELINE_MIN - history_count)
+            to_seasonal = max(0, MONTHLY_SEASONAL_MIN - history_count)
+            action = (
+                f"Add at least {to_twelve} more months to reach {MONTHLY_BASELINE_MIN}, "
+                f"or {to_seasonal} more months to reach {MONTHLY_SEASONAL_MIN}"
+            )
+            method = f"repeated the last Actual, {last_actual:g}"
+        return (
+            f"Monthly history has {history_count} months. This run {method}. "
+            f"{action}, in Associated Data → Volume Input → Monthly."
+        )
+    return (
+        "The seasonal model could not produce a usable monthly forecast, so this run used "
+        "the monthly baseline. Check Monthly Volume and run again in "
+        "Associated Data → Volume Input → Monthly."
+    )
+
+
+def _daily_message(reason: str, history_count: int) -> str:
+    if reason == "SEASONAL_MODEL":
+        return f"Daily forecast used SARIMAX with {history_count} days of Actual."
+    if reason == "SHORT_HISTORY":
+        if history_count < DAILY_WEEKDAY_MIN:
+            method = "repeated the last Actual"
+            needed = DAILY_WEEKDAY_MIN - history_count
+            action = (
+                f"Add at least {needed} more days to reach {DAILY_WEEKDAY_MIN}, "
+                f"or {DAILY_SEASONAL_MIN - history_count} more days to reach {DAILY_SEASONAL_MIN}"
+            )
+        else:
+            method = "repeated the latest same weekday"
+            action = (
+                f"Add at least {DAILY_SEASONAL_MIN - history_count} more days to reach "
+                f"{DAILY_SEASONAL_MIN}"
+            )
+        return (
+            f"Daily history has {history_count} days. This run {method}. "
+            f"{action} in Associated Data → Volume Input → Daily."
+        )
+    return (
+        "The seasonal model could not produce a usable daily forecast, so this run used "
+        "the weekday baseline. Check Daily Volume and run again in "
+        "Associated Data → Volume Input → Daily."
+    )
 
 
 def _fit_model(
@@ -44,7 +223,7 @@ def _fit_model(
     grain: str,
     observations: int,
 ) -> Any:
-    """Fit SARIMAX. A model exception becomes an input error instead of HTTP 500."""
+    """Fit SARIMAX. The caller falls back to a baseline if the fit fails."""
     try:
         return model.fit(disp=False, maxiter=maxiter)
     except Exception as exc:
@@ -54,14 +233,7 @@ def _fit_model(
             observations,
             exc,
         )
-        if grain == "monthly":
-            unit = "month" if observations == 1 else "months"
-        else:
-            unit = "day" if observations == 1 else "days"
-        raise ForecastInputError(
-            f"{observations} {unit} of history cannot be fitted. "
-            "Change the history length and run the forecast again."
-        ) from exc
+        raise
 
 
 def _periods(rows: Sequence[MonthlyActual | MonthlyFuture]) -> list[pd.Period]:
@@ -163,27 +335,54 @@ def forecast_monthly(
         name="actual_volume",
     )
 
-    model = sm.tsa.SARIMAX(
-        target,
-        exog=_align_frame(_monthly_exogenous(history, history_dates), history_index),
-        order=MONTHLY_ORDER,
-        seasonal_order=MONTHLY_SEASONAL_ORDER,
-        enforce_stationarity=False,
-        enforce_invertibility=False,
-    )
-    result = _fit_model(model, MONTHLY_MAX_ITERATIONS, "monthly", len(history))
-    if not result.mle_retvals.get("converged", False):
-        LOGGER.warning("SARIMAX monthly optimization did not converge")
+    method_name = "SARIMAX"
+    method_order = MONTHLY_ORDER
+    method_seasonal = MONTHLY_SEASONAL_ORDER
+    reason = "SEASONAL_MODEL"
+    mean: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
 
-    prediction = result.get_forecast(
-        steps=len(future),
-        exog=_align_frame(_monthly_exogenous(future, future_dates), future_index),
-    )
-    confidence_interval = prediction.conf_int(alpha=1 - request.confidence_level)
-    mean = prediction.predicted_mean.to_numpy(dtype=float)
-    lower = confidence_interval.iloc[:, 0].to_numpy(dtype=float)
-    upper = confidence_interval.iloc[:, 1].to_numpy(dtype=float)
+    if len(history) < MONTHLY_SEASONAL_MIN:
+        reason = "SHORT_HISTORY"
+        method_name = "BASELINE"
+        method_order = BASELINE_ORDER
+        method_seasonal = BASELINE_SEASONAL_ORDER
+        mean, lower, upper = _monthly_baseline(history, future)
+    else:
+        try:
+            model = sm.tsa.SARIMAX(
+                target,
+                exog=_align_frame(_monthly_exogenous(history, history_dates), history_index),
+                order=MONTHLY_ORDER,
+                seasonal_order=MONTHLY_SEASONAL_ORDER,
+                enforce_stationarity=False,
+                enforce_invertibility=False,
+            )
+            result = _fit_model(model, MONTHLY_MAX_ITERATIONS, "monthly", len(history))
+            if not result.mle_retvals.get("converged", False):
+                LOGGER.warning("SARIMAX monthly optimization did not converge")
+            prediction = result.get_forecast(
+                steps=len(future),
+                exog=_align_frame(_monthly_exogenous(future, future_dates), future_index),
+            )
+            confidence_interval = prediction.conf_int(alpha=1 - request.confidence_level)
+            mean = prediction.predicted_mean.to_numpy(dtype=float)
+            lower = confidence_interval.iloc[:, 0].to_numpy(dtype=float)
+            upper = confidence_interval.iloc[:, 1].to_numpy(dtype=float)
+            if _monthly_unusable(history, mean):
+                raise ValueError("monthly SARIMAX result is unusable")
+        except Exception as exc:
+            LOGGER.warning("Monthly SARIMAX fallback observations=%s error=%s", len(history), exc)
+            reason = "FIT_FAILED" if "unusable" not in str(exc) else "UNUSABLE_RESULT"
+            method_name = "BASELINE"
+            method_order = BASELINE_ORDER
+            method_seasonal = BASELINE_SEASONAL_ORDER
+            mean, lower, upper = _monthly_baseline(history, future)
 
+    mean, lower, upper = _clip_forecast(mean, lower, upper)
+
+    used_seasonal_naive = len(history) >= MONTHLY_BASELINE_MIN
     return MonthlyForecastResponse(
         forecasts=[
             ForecastPoint(
@@ -195,16 +394,23 @@ def forecast_monthly(
             for index, period in enumerate(future_periods)
         ],
         model=ModelMetadata(
-            name="SARIMAX",
+            name=method_name,
             version=settings.model_version,
-            order=MONTHLY_ORDER,
-            seasonal_order=MONTHLY_SEASONAL_ORDER,
+            order=method_order,
+            seasonal_order=method_seasonal,
             training_start=_month_end(history_periods[0]),
             training_end=_month_end(history_periods[-1]),
             observation_count=len(history),
         ),
         confidence_level=request.confidence_level,
         duration_ms=round((perf_counter() - started_at) * 1000),
+        reason=reason,
+        message=_monthly_message(
+            reason,
+            len(history),
+            float(history[-1].actual_volume),
+            used_seasonal_naive,
+        ),
     )
 
 
@@ -269,27 +475,52 @@ def forecast_daily(
         name="actual_volume",
     )
 
-    model = sm.tsa.SARIMAX(
-        target,
-        exog=_align_frame(_daily_exogenous(history, history_dates_index), history_index),
-        order=DAILY_ORDER,
-        seasonal_order=DAILY_SEASONAL_ORDER,
-        enforce_stationarity=False,
-        enforce_invertibility=False,
-    )
-    result = _fit_model(model, settings.max_model_iterations, "daily", len(history))
-    if not result.mle_retvals.get("converged", False):
-        LOGGER.warning("SARIMAX daily optimization did not converge")
+    method_name = "SARIMAX"
+    method_order = DAILY_ORDER
+    method_seasonal = DAILY_SEASONAL_ORDER
+    reason = "SEASONAL_MODEL"
+    mean: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
 
-    prediction = result.get_forecast(
-        steps=len(future),
-        exog=_align_frame(_daily_exogenous(future, future_dates_index), future_index),
-    )
-    confidence_interval = prediction.conf_int(alpha=1 - request.confidence_level)
-    mean = prediction.predicted_mean.to_numpy(dtype=float)
-    lower = confidence_interval.iloc[:, 0].to_numpy(dtype=float)
-    upper = confidence_interval.iloc[:, 1].to_numpy(dtype=float)
+    if len(history) < DAILY_SEASONAL_MIN:
+        reason = "SHORT_HISTORY"
+        method_name = "BASELINE"
+        method_order = BASELINE_ORDER
+        method_seasonal = BASELINE_SEASONAL_ORDER
+        mean, lower, upper = _daily_baseline(history, future)
+    else:
+        try:
+            model = sm.tsa.SARIMAX(
+                target,
+                exog=_align_frame(_daily_exogenous(history, history_dates_index), history_index),
+                order=DAILY_ORDER,
+                seasonal_order=DAILY_SEASONAL_ORDER,
+                enforce_stationarity=False,
+                enforce_invertibility=False,
+            )
+            result = _fit_model(model, settings.max_model_iterations, "daily", len(history))
+            if not result.mle_retvals.get("converged", False):
+                LOGGER.warning("SARIMAX daily optimization did not converge")
+            prediction = result.get_forecast(
+                steps=len(future),
+                exog=_align_frame(_daily_exogenous(future, future_dates_index), future_index),
+            )
+            confidence_interval = prediction.conf_int(alpha=1 - request.confidence_level)
+            mean = prediction.predicted_mean.to_numpy(dtype=float)
+            lower = confidence_interval.iloc[:, 0].to_numpy(dtype=float)
+            upper = confidence_interval.iloc[:, 1].to_numpy(dtype=float)
+            if _daily_unusable(history, mean, lower, upper):
+                raise ValueError("daily SARIMAX result is unusable")
+        except Exception as exc:
+            LOGGER.warning("Daily SARIMAX fallback observations=%s error=%s", len(history), exc)
+            reason = "FIT_FAILED" if "unusable" not in str(exc) else "UNUSABLE_RESULT"
+            method_name = "BASELINE"
+            method_order = BASELINE_ORDER
+            method_seasonal = BASELINE_SEASONAL_ORDER
+            mean, lower, upper = _daily_baseline(history, future)
 
+    mean, lower, upper = _clip_forecast(mean, lower, upper)
     return DailyForecastResponse(
         forecasts=[
             DailyForecastPoint(
@@ -301,14 +532,16 @@ def forecast_daily(
             for index, day in enumerate(future_dates)
         ],
         model=ModelMetadata(
-            name="SARIMAX",
+            name=method_name,
             version=settings.model_version,
-            order=DAILY_ORDER,
-            seasonal_order=DAILY_SEASONAL_ORDER,
+            order=method_order,
+            seasonal_order=method_seasonal,
             training_start=history_dates[0],
             training_end=history_dates[-1],
             observation_count=len(history),
         ),
         confidence_level=request.confidence_level,
         duration_ms=round((perf_counter() - started_at) * 1000),
+        reason=reason,
+        message=_daily_message(reason, len(history)),
     )

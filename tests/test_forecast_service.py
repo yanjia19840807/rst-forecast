@@ -62,7 +62,10 @@ def test_forecast_monthly_returns_requested_horizon() -> None:
     assert response.model.order == (1, 1, 1)
     assert response.model.seasonal_order == (1, 1, 1, 12)
     assert response.model.observation_count == 48
+    assert response.reason == "SEASONAL_MODEL"
     assert all(isfinite(point.forecast) for point in response.forecasts)
+    assert all(point.forecast >= 0 for point in response.forecasts)
+    assert all(point.lower >= 0 for point in response.forecasts)
     assert all(point.lower <= point.upper for point in response.forecasts)
 
 
@@ -137,9 +140,11 @@ def test_forecast_daily_returns_requested_horizon() -> None:
     response = forecast_daily(_daily_request(), Settings(max_model_iterations=1))
 
     assert len(response.forecasts) == 31
-    assert response.model.seasonal_order == (1, 1, 1, 7)
     assert response.model.observation_count == 31
+    assert response.model.name in {"SARIMAX", "BASELINE"}
     assert all(isfinite(point.forecast) for point in response.forecasts)
+    assert all(point.forecast >= 0 for point in response.forecasts)
+    assert all(point.lower >= 0 for point in response.forecasts)
 
 
 def _monthly_history(count: int) -> MonthlyForecastRequest:
@@ -218,32 +223,176 @@ def test_forecast_monthly_fits_two_months() -> None:
     response = forecast_monthly(_monthly_history(2), Settings(max_model_iterations=5))
 
     assert response.model.observation_count == 2
+    assert response.model.name == "BASELINE"
+    assert response.reason == "SHORT_HISTORY"
     assert len(response.forecasts) == 3
-    assert all(isfinite(point.forecast) for point in response.forecasts)
+    assert all(point.forecast == 100 for point in response.forecasts)
+    assert "2 months" in response.message
+    assert "22 more months to reach 24" in response.message
 
 
-def test_forecast_monthly_rejects_unfittable_length() -> None:
-    with pytest.raises(ForecastInputError, match="14 months of history cannot be fitted"):
-        forecast_monthly(_monthly_history(14), Settings(max_model_iterations=5))
+def test_forecast_monthly_uses_baseline_for_fourteen_months() -> None:
+    response = forecast_monthly(_monthly_history(14), Settings(max_model_iterations=5))
+
+    assert response.model.observation_count == 14
+    assert response.model.name == "BASELINE"
+    assert response.reason == "SHORT_HISTORY"
+    assert all(point.forecast == 100 for point in response.forecasts)
 
 
 def test_forecast_monthly_still_fits_neighboring_lengths() -> None:
     response = forecast_monthly(_monthly_history(13), Settings(max_model_iterations=5))
 
     assert response.model.observation_count == 13
+    assert response.model.name == "BASELINE"
     assert len(response.forecasts) == 3
 
 
-def test_forecast_daily_rejects_unfittable_length() -> None:
-    with pytest.raises(ForecastInputError, match="9 days of history cannot be fitted"):
-        forecast_daily(_daily_history(9), Settings(max_model_iterations=5))
+def _uat_collapsed_monthly_request() -> MonthlyForecastRequest:
+    """UAT EX-20261221-7BA0816E / 7BD53F3F history that collapsed at 50 iterations."""
+    rows = [
+        ("2023-10-01", 8280, 22, 9),
+        ("2023-11-01", 8371, 22, 8),
+        ("2023-12-01", 7359, 21, 10),
+        ("2024-01-01", 8527, 23, 8),
+        ("2024-02-01", 8475, 21, 8),
+        ("2024-03-01", 8394, 21, 10),
+        ("2024-04-01", 9997, 22, 8),
+        ("2024-05-01", 8264, 23, 8),
+        ("2024-06-01", 9307, 20, 10),
+        ("2024-07-01", 10449, 23, 8),
+        ("2024-08-01", 8291, 22, 9),
+        ("2024-09-01", 8393, 21, 9),
+        ("2024-10-01", 8964, 23, 8),
+        ("2024-11-01", 7688, 21, 9),
+        ("2024-12-01", 8645, 22, 9),
+        ("2025-01-01", 7738, 23, 8),
+        ("2025-02-01", 10114, 20, 8),
+        ("2025-03-01", 10105, 21, 10),
+        ("2025-04-01", 10962, 22, 8),
+        ("2025-05-01", 8380, 22, 9),
+        ("2025-06-01", 8219, 21, 9),
+        ("2025-07-01", 9253, 23, 8),
+        ("2025-08-01", 7198, 21, 10),
+        ("2025-09-01", 10237, 22, 8),
+        ("2025-10-01", 6602, 23, 8),
+        ("2025-11-01", 7496, 20, 10),
+        ("2025-12-01", 8667, 23, 8),
+        ("2026-01-01", 7574, 21, 10),
+        ("2026-02-01", 7152, 17, 11),
+        ("2026-03-01", 8643, 21, 10),
+        ("2026-04-01", 9871, 22, 8),
+        ("2026-05-01", 7836, 18, 13),
+        ("2026-06-01", 9051, 21, 9),
+        ("2026-07-01", 10086, 23, 8),
+        ("2026-08-01", 8287, 20, 11),
+        ("2026-09-01", 9453, 20, 10),
+    ]
+    return MonthlyForecastRequest(
+        history=[
+            MonthlyActual(
+                date_month=date.fromisoformat(month),
+                actual_volume=volume,
+                work_days=work_days,
+                weekend_days=weekend_days,
+                commercial_ratio=0,
+            )
+            for month, volume, work_days, weekend_days in rows
+        ],
+        future=[
+            MonthlyFuture(
+                date_month=date(2026, 10, 1),
+                work_days=20,
+                weekend_days=11,
+                commercial_ratio=0,
+            ),
+            MonthlyFuture(
+                date_month=date(2026, 11, 1),
+                work_days=21,
+                weekend_days=9,
+                commercial_ratio=0,
+            ),
+            MonthlyFuture(
+                date_month=date(2026, 12, 1),
+                work_days=22,
+                weekend_days=9,
+                commercial_ratio=0,
+            ),
+        ],
+    )
+
+
+def test_forecast_monthly_keeps_uat_history_near_recent_actuals() -> None:
+    response = forecast_monthly(_uat_collapsed_monthly_request(), Settings())
+
+    forecasts = [point.forecast for point in response.forecasts]
+    assert len(forecasts) == 3
+    assert all(value > 4000 for value in forecasts)
+    assert all(isfinite(value) for value in forecasts)
+
+
+def test_forecast_daily_uses_baseline_for_nine_days() -> None:
+    response = forecast_daily(_daily_history(9), Settings(max_model_iterations=5))
+
+    assert response.model.observation_count == 9
+    assert response.model.name == "BASELINE"
+    assert response.reason == "SHORT_HISTORY"
+    assert len(response.forecasts) == 3
+    assert all(point.forecast == 100 for point in response.forecasts)
+    assert "19 more days to reach 28" in response.message
 
 
 def test_forecast_daily_still_fits_neighboring_lengths() -> None:
     response = forecast_daily(_daily_history(8), Settings(max_model_iterations=5))
 
     assert response.model.observation_count == 8
+    assert response.model.name == "BASELINE"
     assert len(response.forecasts) == 3
+
+
+def test_forecast_monthly_uses_sarimax_from_twenty_four_months() -> None:
+    response = forecast_monthly(_monthly_history(24), Settings())
+
+    assert response.model.name == "SARIMAX"
+    assert response.reason == "SEASONAL_MODEL"
+    assert response.model.observation_count == 24
+
+
+def test_forecast_monthly_repeats_last_year_when_history_has_twelve_months() -> None:
+    periods = list(pd.period_range("2025-01", periods=14, freq="M"))
+    future = list(pd.period_range("2026-03", periods=3, freq="M"))
+    request = MonthlyForecastRequest(
+        history=[
+            MonthlyActual(
+                date_month=_month_end(period),
+                actual_volume=100 + index,
+                work_days=22,
+                weekend_days=8,
+            )
+            for index, period in enumerate(periods)
+        ],
+        future=[
+            MonthlyFuture(
+                date_month=_month_end(period),
+                work_days=22,
+                weekend_days=8,
+            )
+            for period in future
+        ],
+    )
+
+    response = forecast_monthly(request, Settings())
+
+    assert response.model.name == "BASELINE"
+    assert [point.forecast for point in response.forecasts] == [102, 103, 104]
+
+
+def test_forecast_daily_uses_sarimax_from_twenty_eight_days() -> None:
+    response = forecast_daily(_daily_history(28), Settings())
+
+    assert response.model.name == "SARIMAX"
+    assert response.reason == "SEASONAL_MODEL"
+    assert all(point.forecast >= 0 for point in response.forecasts)
 
 
 def test_forecast_daily_allows_history_gaps() -> None:
@@ -255,3 +404,5 @@ def test_forecast_daily_allows_history_gaps() -> None:
 
     assert len(response.forecasts) == 31
     assert response.model.observation_count == 30
+    assert response.model.name in {"SARIMAX", "BASELINE"}
+    assert all(point.forecast >= 0 for point in response.forecasts)

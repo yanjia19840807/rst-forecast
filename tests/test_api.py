@@ -19,16 +19,20 @@ def test_health() -> None:
     assert response.headers["X-Request-ID"] == "test-request"
 
 
-def test_monthly_forecast_rejects_short_history() -> None:
-    response = client.post(
-        "/api/v1/forecasts/monthly",
-        json={
-            "history": [],
-            "future": [],
-        },
-    )
+def test_monthly_forecast_rejects_short_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FORECAST_API_KEY", "")
+    get_settings.cache_clear()
+    with TestClient(create_app()) as local:
+        response = local.post(
+            "/api/v1/forecasts/monthly",
+            json={
+                "history": [],
+                "future": [],
+            },
+        )
 
     assert response.status_code == 422
+    get_settings.cache_clear()
 
 
 _MONTHLY_BODY = {
