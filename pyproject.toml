@@ -9,7 +9,7 @@ authors = [
 ]
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "fastapi>=0.141.1",
+    "fastapi>=0.163.2",
     "numpy>=2.5.1",
     "pandas>=3.0.5",
     "pydantic-settings>=2.14.2",
@@ -53,3 +53,6 @@ packages = ["rst_forecast"]
 [[tool.mypy.overrides]]
 module = ["statsmodels.*"]
 ignore_missing_imports = true
+
+[tool.uv]
+constraint-dependencies = ["pyyaml>=6.0.5"]
